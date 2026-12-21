@@ -772,11 +772,7 @@ def build_report_payload(request, input_dict, output_dict):
 
     except Exception as exc:
         logger.warning("build_report_payload error: %s", exc)
-        return ReportPayload(
-            metadata=request.metadata, options=request.options,
-            inputs={}, analysis_summary={}, design_checks=[],
-            figures=ReportFigures(), log_entries=[],
-            output_dict={})
+        raise RuntimeError("Report payload extraction failed.") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -927,7 +923,8 @@ def generate_report(payload, request):
                 
 
 
-                doc_parts.append(ch8_design_log(payload.log_entries, payload.inputs))
+                log_entries = payload.log_entries if 'design_log_window' in secs else None
+                doc_parts.append(ch8_design_log(log_entries, payload.inputs))
 
                 doc_parts.append(references())
                 doc_parts.append(r"\end{document}")
@@ -1025,10 +1022,8 @@ def generate_report(payload, request):
                 shutil.copy2(tmp_tex, tex_path)
             if os.path.exists(tmp_pdf):
                 shutil.copy2(tmp_pdf, pdf_path)
-
-        if os.path.exists(pdf_path):
-            logger.info("Report generated: %s", pdf_path)
-            return ReportResult(pdf_path=pdf_path, tex_path=tex_path)
+                logger.info("Report generated: %s", pdf_path)
+                return ReportResult(pdf_path=pdf_path, tex_path=tex_path)
 
         logger.error("pdflatex ran but no PDF was produced.")
         if 'res' in locals() and res is not None:

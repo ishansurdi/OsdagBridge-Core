@@ -2500,7 +2500,7 @@ class DCREngine:
                                f"Kv={c.Kv:.3f}, λw={c.lambda_w:.3f}, Av={c.Av_mm2:.0f} mm²")
             else:
                 _shear_note = (f"Vcr={c.Vcr_kN:.1f} kN governs (Vd={c.Vd_kN:.1f} kN plastic); "
-                               f"Kv={c.Kv:.3f}, λw={c.lambda_w:.3f}, τb={c.tau_b_buck_MPa:.1f} MPa, Av={c.Av_mm2:.0f} mm²")
+                               f"Kv={c.Kv:.3f}, λw={c.lambda_w:.3f}, τb={c.tau_b_buck_MPa:.3f} MPa, Av={c.Av_mm2:.3f} mm²")
         else:
             _shear_note = f"Vd={c.Vd_kN:.1f} kN plastic governs; Av={c.Av_mm2:.0f} mm²"
         self._add_check(2, "ULS Shear", "Cl.603.3.3.2",

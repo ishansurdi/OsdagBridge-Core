@@ -1,3 +1,4 @@
+import re
 from typing import List
 
 from osdagbridge_core.core.reports.report_utils import render_report_table
@@ -14,7 +15,12 @@ def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
         for entry in log_entries:
             for raw_line in entry.split('\n'):
                 line = raw_line.strip()
-                if not line:
+                # Export only known logger messages, with no project-supplied text.
+                message = re.sub(r"^\[[0-9 :\-]+\]\s*", "", line).strip(" -=")
+                if not re.fullmatch(
+                    r"DESIGN COMPLETED SUCCESSFULLY|TOTAL SOLUTION TIME \.\. : [0-9]+\.[0-9]+ \[SEC\]"
+                    r"|OsdagBridge \[SUCCESS\] :={14,16} End Of Design", message
+                ):
                     continue
                 escaped = (line
                     .replace('_', r'\_')
@@ -28,7 +34,7 @@ def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
                 elif 'ERROR' in upper:
                     lines_tex.append(
                         rf'\textcolor{{red}}{{{escaped}}}\\')
-                elif 'INFO' in upper:
+                elif line:
                     lines_tex.append(
                         rf'\textcolor{{osdagGreen}}{{{escaped}}}\\')
                 else:
@@ -36,7 +42,8 @@ def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
 
     mode = str(input_dict.get(KEY_DESIGN_MODE, 'Optimized')).strip().lower()
     is_custom = mode in {'custom', 'customized'}
-    return _ch8_assumptions(is_custom)
+    log_text = "\n".join(lines_tex) or ("No publishable design log entries." if log_entries is not None else "Design log excluded.")
+    return _ch8_assumptions(is_custom) + "\n" + r"\section{Design Log}" + "\n" + log_text
 
 
 def _ch8_assumptions(is_custom: bool) -> str:

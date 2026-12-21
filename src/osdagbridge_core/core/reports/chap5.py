@@ -4,6 +4,7 @@
 # =============================================================================
 from __future__ import annotations
 from typing import TYPE_CHECKING
+from osdagbridge_core.core.utils.codes.keyfile import GAMMA_M0_STEEL
 
 from osdagbridge_core.core.utils.common import (
     KEY_MP_STIFFENER_INTERMEDIATE,
@@ -328,8 +329,11 @@ def ch5_design_checks(checks_data, bridge, chart_paths=None, girder_details=None
             girder_output.setdefault(key, value)
         demand = shear.get("demand")
         shear_values = {KEY_SD_SHEAR_VU: round(demand, 2) if demand is not None else None}
-        if shear.get("name", shear.get("label")) == CHECK_NAME_ULS_SHEAR_BUCKLING:
-            girder_output[KEY_SD_SHEAR_VCR] = shear.get("capacity")
+        girder_output[KEY_SD_SHEAR_VCR] = shear.get("capacity")
+        shear_equation = shear.get("clause") or "IRC 22 Cl. 603.3.3.2"
+        note = shear.get("note") or ""
+        if "Vcr=" in note and "τb=" in note:
+            shear_equation = rf"$A_v \times \tau_b / ({GAMMA_M0_STEEL:g} \times 1000)$ (IRC 22 Cl. 603.3.3.2)"
         try:
             _shear_ur = float(shear.get("dcr"))
             _shear_ur_str = f"{_shear_ur:.2f}"
@@ -346,7 +350,7 @@ def ch5_design_checks(checks_data, bridge, chart_paths=None, girder_details=None
             [r"Shear Buckling Coefficient, $k_v$", "IS 800 Cl. 8.4.2.2", _render_value(girder_output, KEY_SD_SHEAR_KV), "---"],
             [r"Web Slenderness, $\lambda_w$", r"$\sqrt{f_{yw}/(\sqrt{3}\,\tau_{cr})}$", _render_value(girder_output, KEY_SD_SHEAR_LAMBDA_W), "---"],
             [r"Design Shear Stress, $\tau_b$", "IRC 22 Cl. 603.3.3.2", _render_value(girder_output, KEY_SD_SHEAR_TAU_B, " MPa"), "---"],
-            [r"Shear Buckling Resistance, $V_{cr}$", r"$A_v \times \tau_b$", _render_value(girder_output, KEY_SD_SHEAR_VCR, " kN"), "---"],
+            [r"Design Shear Resistance, $V_d$", shear_equation, _render_value(girder_output, KEY_SD_SHEAR_VCR, " kN"), "---"],
             [r"Utilization Ratio, $V_u / V_d$", r"$V_u / V_d$", _shear_ur_str, _shear_status],
         ]
         t54_groups.append((lbl, t54_items))
