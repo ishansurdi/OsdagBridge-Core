@@ -43,7 +43,7 @@ def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
     mode = str(input_dict.get(KEY_DESIGN_MODE, 'Optimized')).strip().lower()
     is_custom = mode in {'custom', 'customized'}
     log_text = "\n".join(lines_tex) or ("No publishable design log entries." if log_entries is not None else "Design log excluded.")
-    return _ch8_assumptions(is_custom) + "\n" + r"\section{Design Log}" + "\n" + log_text
+    return _ch8_assumptions(is_custom) + "\n" + r"\setcounter{chapter}{8}\chapter{Design Log}" + "\n" + log_text
 
 
 def _ch8_assumptions(is_custom: bool) -> str:

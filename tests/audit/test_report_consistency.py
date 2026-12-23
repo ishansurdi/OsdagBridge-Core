@@ -72,4 +72,5 @@ def test_report_outcome(tmp_path, monkeypatch, returncode, writes_pdf, include_l
     tex = Path(result.tex_path).read_text(encoding="utf-8")
     assert ("DESIGN COMPLETED SUCCESSFULLY" in tex) is include_log
     assert ("Design log excluded." in tex) is not include_log
+    assert r"\setcounter{chapter}{8}\chapter{Design Log}" in tex
     assert "confidential.osb" not in tex
