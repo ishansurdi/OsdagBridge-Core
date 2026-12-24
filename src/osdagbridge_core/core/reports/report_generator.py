@@ -297,6 +297,8 @@ def title_page(m, osdag_logo, org_logo):
 \\[1cm]
 """
 
+    signature = r'\hfill\raisebox{-.5\height}[0.48cm][0.48cm]{\textcolor{gray!35}{\rule{2.5cm}{0.65cm}}}'
+
     return r"""
 \begin{titlepage}
 \thispagestyle{firstpage}
@@ -310,21 +312,23 @@ def title_page(m, osdag_logo, org_logo):
 \hline
 \textbf{Project Name} & """ + _tex(m.project_name) + r""" \\
 \hline
-\textbf{Project Location} & """ + _tex(m.project_location) + r""" \\
+\textbf{Location} & """ + _tex(m.project_location) + r""" \\
 \hline
-\textbf{Author / Designer} & """ + _tex(m.designer) + r""" \\
-\hline
-\textbf{Reviewer} & """ + _tex(m.reviewer) + r""" \\
-\hline
-\textbf{Organization} & """ + _tex(m.company) + r""" \\
-\hline
-\textbf{Client Name and Organization} & """ + _tex(m.client) + r""" \\
+\textbf{Organisation} & """ + _tex(m.company) + r""" \\
 \hline
 \textbf{Job Number} & """ + _tex(m.job_number) + r""" \\
 \hline
+\textbf{Report Version} & """ + (_tex(m.subtitle) if m.subtitle else '') + r""" \\
+\hline
 \textbf{Date} & """ + _tex(m.report_date) + r""" \\
 \hline
-\textbf{Report Version} & """ + (_tex(m.subtitle) if m.subtitle else '') + r""" \\
+\textbf{Author/Designer} & \parbox[c]{7cm}{\vspace*{2pt}\raggedright """ + _tex(m.designer) + r"""\par\vspace*{2pt}}""" + signature + r""" \\
+\hline
+\textbf{Reviewer 1} & \parbox[c]{7cm}{\vspace*{2pt}\raggedright """ + _tex(m.reviewer) + r"""\par\vspace*{2pt}}""" + signature + r""" \\
+\hline
+\textbf{Reviewer 2} & \parbox[c]{7cm}{\vspace*{2pt}\raggedright """ + _tex(m.reviewer_2) + r"""\par\vspace*{2pt}}""" + signature + r""" \\
+\hline
+\textbf{Client} & """ + _tex(m.client) + r""" \\
 \hline
 \end{tabular}
 \end{titlepage}
@@ -391,6 +395,7 @@ class ReportMetadata:
     logo_path: Optional[str] = None
     report_date: str = ''
     reviewer: str = ''
+    reviewer_2: str = ''
 
 @dataclass
 class ReportOptions:
@@ -706,7 +711,8 @@ def build_report_payload(request, input_dict, output_dict):
             additional_comments = request.metadata.additional_comments,
             logo_path     = lp,
             report_date   = rd,
-            reviewer      = getattr(request.metadata, 'reviewer', ''))
+            reviewer      = getattr(request.metadata, 'reviewer', ''),
+            reviewer_2    = getattr(request.metadata, 'reviewer_2', ''))
 
         # Inject detailed project location and weather data into input_dict dict
         try:
