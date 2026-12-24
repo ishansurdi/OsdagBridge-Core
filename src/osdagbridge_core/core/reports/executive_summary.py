@@ -259,7 +259,7 @@ def executive_summary(input_dict, output_dict, fig_paths) -> str:
 
     table1 = render_report_table(
         "Final Bridge Geometry (after optimization)",
-        [["Member ID"] + [_tex(mid) for _, mid in labels],
+        [["Member ID"] + [mid for _, mid in labels],
          ["Section Designation"] + designations,
          *dimension_rows,
         [r"Govern-\linebreak{}ing\linebreak{}Check"] + [g for g, _ in g_gov],
