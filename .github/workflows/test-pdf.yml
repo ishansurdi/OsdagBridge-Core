@@ -1,0 +1,171 @@
+name: PDF test
+
+# Comment /test-pdf on a pull request to run every OSI in osi-tests/cases.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+env:
+  DESKTOP_REPO: osdagbridge/OsdagBridge-Desktop
+  DESKTOP_REF: osdag_home_opensees
+
+jobs:
+  start:
+    # Only the repo owner, members and collaborators can start a run.
+    if: >-
+      github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      (startsWith(github.event.comment.body, '/test-pdf') || startsWith(github.event.comment.body, '/test pdf')) &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.issue.number }}
+      COMMENT: ${{ github.event.comment.id }}
+    outputs:
+      core_sha: ${{ steps.find.outputs.core_sha }}
+      desktop_sha: ${{ steps.find.outputs.desktop_sha }}
+      cases: ${{ steps.find.outputs.cases }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find the PR commit and the OSI files
+        id: find
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes --silent
+          core_sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          desktop_sha=$(git ls-remote "https://github.com/$DESKTOP_REPO.git" "refs/heads/$DESKTOP_REF" | cut -f1)
+          cases=$(find osi-tests/cases -maxdepth 1 -name '*.osi' -printf '%f\n' | sed 's/\.osi$//' | sort | jq -R . | jq -sc .)
+          echo "Core $core_sha, Desktop $desktop_sha, cases $cases"
+          if [ -z "$desktop_sha" ]; then echo "::error::Desktop branch $DESKTOP_REF was not found"; exit 1; fi
+          if [ "$cases" = "[]" ]; then echo "::error::There are no .osi files in osi-tests/cases"; exit 1; fi
+          echo "core_sha=$core_sha" >> "$GITHUB_OUTPUT"
+          echo "desktop_sha=$desktop_sha" >> "$GITHUB_OUTPUT"
+          echo "cases=$cases" >> "$GITHUB_OUTPUT"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$core_sha" --silent -f state=pending -f context="PDF test" \
+            -f description="Running" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  generate:
+    # Runs the PR's code, so it gets a read-only token and no secrets.
+    needs: start
+    name: ${{ matrix.case }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(needs.start.outputs.cases) }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CASE: ${{ matrix.case }}
+      CORE_SHA: ${{ needs.start.outputs.core_sha }}
+      DESKTOP_SHA: ${{ needs.start.outputs.desktop_sha }}
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get the PR's Core and the current Desktop
+        run: |
+          $sources = @(
+            @{ Path = "$env:RUNNER_TEMP\core"; Repo = $env:GITHUB_REPOSITORY; Sha = $env:CORE_SHA },
+            @{ Path = "$env:RUNNER_TEMP\desktop"; Repo = $env:DESKTOP_REPO; Sha = $env:DESKTOP_SHA }
+          )
+          foreach ($s in $sources) {
+            git init --quiet $s.Path
+            git -C $s.Path config core.longpaths true
+            git -C $s.Path fetch --quiet --depth 1 "https://github.com/$($s.Repo).git" $s.Sha
+            if ($LASTEXITCODE -ne 0) { throw "git fetch failed for $($s.Repo)" }
+            git -C $s.Path checkout --quiet --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { throw "git checkout failed for $($s.Repo)" }
+          }
+
+      - name: Install Core and Desktop
+        run: |
+          $installer = "$env:RUNNER_TEMP\miniforge.exe"
+          Invoke-WebRequest https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Windows-x86_64.exe -OutFile $installer
+          $p = Start-Process $installer -ArgumentList '/S', '/InstallationType=JustMe', '/RegisterPython=0', "/D=$env:RUNNER_TEMP\mf" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Miniforge installer exited with $($p.ExitCode)" }
+          $conda = "$env:RUNNER_TEMP\mf\Scripts\conda.exe"
+          Set-Location "$env:RUNNER_TEMP\core"
+          # Conda's "osdag" already provides osdag_core. The pip copy asks for "sqlite",
+          # which is not on PyPI, so the pip packages are installed separately.
+          # mesa-llvmpipe draws the 3D figures without a graphics card.
+          $envFile = "$env:RUNNER_TEMP\conda-only.yaml"
+          $spec = (Get-Content environment.yaml -Raw) -replace '(?ms)^\s*- pip:\s*$.*', '' -replace '- defaults', '- geompy'
+          $spec.TrimEnd() + "`n  - osdag>=2026.4`n  - navcube`n  - pyside6>=6.5.0,<=6.9.3`n  - mesa-llvmpipe`n" | Set-Content $envFile
+          & $conda env create --yes --name osi --file $envFile
+          if ($LASTEXITCODE -ne 0) { throw 'Conda environment setup failed' }
+          & $conda run --no-capture-output --name osi python -m pip install openseespy opsvis opensees-analyzer==1.0.0 pypdf --find-links ./vendor
+          if ($LASTEXITCODE -ne 0) { throw 'pip packages failed to install' }
+          & $conda run --no-capture-output --name osi python -m pip install --no-deps -e . -e "$env:RUNNER_TEMP\desktop"
+          if ($LASTEXITCODE -ne 0) { throw 'Core and Desktop failed to install' }
+
+      - name: Design and save the PDF in the Desktop app
+        run: |
+          $results = "$env:RUNNER_TEMP\results"
+          New-Item -ItemType Directory -Force $results | Out-Null
+          $env:MESA_DLL = "$env:RUNNER_TEMP\mf\envs\osi\Library\bin\opengl32.dll"
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          & "$env:RUNNER_TEMP\mf\Scripts\conda.exe" run --no-capture-output --name osi python -W ignore osi-tests/desktop_run.py "osi-tests/cases/$env:CASE.osi" $results 2>&1 | Tee-Object "$results\app-log.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'The Desktop app stopped unexpectedly' }
+
+      - name: Compare the PDF with the expected values
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\results" | Out-Null
+          python osi-tests/pdf_values.py check "osi-tests/cases/$env:CASE.osi" "$env:RUNNER_TEMP\results"
+
+      - name: Save the PDF, .tex and values
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-${{ matrix.case }}
+          path: ${{ runner.temp }}\results
+          retention-days: 90
+
+  report:
+    needs: [start, generate]
+    if: always() && needs.start.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.issue.number }}
+      CORE_SHA: ${{ needs.start.outputs.core_sha }}
+      CASES: ${{ needs.start.outputs.cases }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: pdf-*
+          path: results
+          merge-multiple: false
+      - name: Post the result on the PR
+        run: |
+          mkdir -p results
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          ARTIFACTS=$(gh api "$run/artifacts?per_page=100" --jq '[.artifacts[] | {name, id}]')
+          export ARTIFACTS
+          state=success
+          python3 osi-tests/pdf_values.py report results comment.md || state=failure
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md --silent
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$CORE_SHA" --silent -f state="$state" -f context="PDF test" \
+            -f description="See the PR comment" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
