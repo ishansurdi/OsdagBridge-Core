@@ -1,0 +1,8 @@
+table,row,column,value,tolerance_percent
+Final Bridge Geometry (after optimization),Web thickness (mm),G1,12,
+Final Bridge Geometry (after optimization),Web thickness (mm),G2,14,
+Final Bridge Geometry (after optimization),Web thickness (mm),G3,16,
+Final Bridge Geometry (after optimization),Top flange width (mm),G2,360,
+Final Bridge Geometry (after optimization),Bottom flange width (mm),G3,420,
+Cross Bracing - Connection and Section Properties,G1-G2 / Diagonal,Section,100 x 100 x 10,
+End Diaphragm - Connection and Section Properties,G1-G2 / Diagonal,Section,100 x 100 x 12,
