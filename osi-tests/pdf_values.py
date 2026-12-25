@@ -190,7 +190,7 @@ def check(osi, out):
     tex, expected_file = out / f"{osi.stem}.tex", osi.with_suffix(".expected.csv")
     actual = read_values(tex.read_text(encoding="utf-8")) if tex.exists() else []
     if actual:
-        with open(out / "values.csv", "w", newline="", encoding="utf-8-sig") as f:
+        with open(out / f"{osi.stem}-values.csv", "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, FIELDS)
             writer.writeheader()
             writer.writerows(actual)
@@ -230,7 +230,8 @@ def report(folder, comment):
         count[r["status"]] += 1
         good = sum(c["ok"] for c in r["compared"])
         spent = r["seconds"]
-        link = f"[PDF, .tex, values]({run}/artifacts/{artifacts['pdf-' + name]})" if "pdf-" + name in artifacts else "none"
+        files = (("PDF", f"{name}.pdf"), (".tex", f"{name}.tex"), ("Values", f"{name}-values.csv"), ("All (zip)", f"pdf-{name}"))
+        link = " · ".join(f"[{label}]({run}/artifacts/{artifacts[file]})" for label, file in files if file in artifacts) or "none"
         lines.append(f"| {cell(name)} | {icons[r['status']]} | {good}/{len(r['compared'])} | {cell(r['design']) or '-'} | "
                      f"{spent.get('design', 0) / 60:.1f} min | {spent.get('report', 0) / 60:.1f} min | {link} |")
         problems = []

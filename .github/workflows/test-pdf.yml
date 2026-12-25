@@ -126,12 +126,39 @@ jobs:
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\results" | Out-Null
           python osi-tests/pdf_values.py check "osi-tests/cases/$env:CASE.osi" "$env:RUNNER_TEMP\results"
 
-      - name: Save the PDF, .tex and values
+      - name: Save everything as one zip
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: pdf-${{ matrix.case }}
           path: ${{ runner.temp }}\results
+          retention-days: 90
+
+      - name: Save the PDF on its own
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}\results\${{ matrix.case }}.pdf
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Save the .tex on its own
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}\results\${{ matrix.case }}.tex
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Save the values on its own
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}\results\${{ matrix.case }}-values.csv
+          archive: false
+          if-no-files-found: ignore
           retention-days: 90
 
   report:
@@ -161,7 +188,7 @@ jobs:
         run: |
           mkdir -p results
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          ARTIFACTS=$(gh api "$run/artifacts?per_page=100" --jq '[.artifacts[] | {name, id}]')
+          ARTIFACTS=$(gh api --paginate "$run/artifacts?per_page=100" --jq '.artifacts[] | {name, id}' | jq -s .)
           export ARTIFACTS
           state=success
           python3 osi-tests/pdf_values.py report results comment.md || state=failure
