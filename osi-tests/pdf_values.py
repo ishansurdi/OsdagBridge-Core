@@ -407,11 +407,12 @@ def report(folder, comment):
         if problems:
             details += ["", f"#### {icons[status]}: {cell(name)}", *problems]
         if diff or pictures:
+            added, removed = sum(not d["before"] for d in diff), sum(not d["after"] for d in diff)
             tables_hit = {}
             for d in diff:
                 tables_hit[d["table"]] = tables_hit.get(d["table"], 0) + 1
-            biggest = sorted(diff, key=lambda d: -abs(float(d["change_percent"] or 0)))[:12]
-            moved += [f"**{cell(name)}**: {len(diff)} values changed" + (f". Figures that look different: {cell(', '.join(pictures), 400)}" if pictures else ""), ""]
+            biggest = sorted(diff, key=lambda d: (not d["before"] or not d["after"], -abs(float(d["change_percent"] or 0))))[:12]
+            moved += [f"**{cell(name)}**: {len(diff) - added - removed} values changed, {added} added, {removed} removed" + (f". Figures that look different: {cell(', '.join(pictures), 400)}" if pictures else ""), ""]
             if diff:
                 moved += ["By table: " + ", ".join(f"{cell(t, 80)} ({n})" for t, n in sorted(tables_hit.items(), key=lambda t: -t[1])[:12]), "",
                           *grid(["Table", "Row", "Column", "Before", "PR", "Change"],
