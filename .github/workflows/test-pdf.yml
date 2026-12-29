@@ -1,6 +1,8 @@
 name: PDF test
 
-# Comment /test-pdf on a pull request to run every OSI in osi-tests/cases.
+# Comment /test-pdf on a pull request to run every OSI in osi-tests/cases, with the PR and
+# with the branch it targets, and get the comparison as a PR comment.
+# "/test-pdf ai" adds a review by Claude, if the ANTHROPIC_API_KEY secret is set.
 on:
   issue_comment:
     types: [created]
@@ -32,7 +34,11 @@ jobs:
     outputs:
       core_sha: ${{ steps.find.outputs.core_sha }}
       desktop_sha: ${{ steps.find.outputs.desktop_sha }}
+      base_sha: ${{ steps.find.outputs.base_sha }}
+      base_name: ${{ steps.find.outputs.base_name }}
       cases: ${{ steps.find.outputs.cases }}
+      runs: ${{ steps.find.outputs.runs }}
+      ai: ${{ startsWith(github.event.comment.body, '/test-pdf ai') }}
     steps:
       - uses: actions/checkout@v7
       - name: Find the PR commit and the OSI files
@@ -41,33 +47,46 @@ jobs:
           set -euo pipefail
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes --silent
           core_sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          base_name=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)
+          target_sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.sha)
+          # Compare with the commit the PR started from, so later work on the target branch is not counted.
+          base_sha=$(gh api "repos/$GITHUB_REPOSITORY/compare/$target_sha...$core_sha" --jq .merge_base_commit.sha)
           desktop_sha=$(git ls-remote "https://github.com/$DESKTOP_REPO.git" "refs/heads/$DESKTOP_REF" | cut -f1)
           cases=$(find osi-tests/cases -maxdepth 1 -name '*.osi' -printf '%f\n' | sed 's/\.osi$//' | sort | jq -R . | jq -sc .)
-          echo "Core $core_sha, Desktop $desktop_sha, cases $cases"
+          # OSIs that must be rejected are run with the PR only.
+          runs=$(for name in $(echo "$cases" | jq -r '.[]'); do
+            echo "{\"case\":\"$name\",\"side\":\"pdf\",\"sha\":\"$core_sha\"}"
+            grep -qi '^outcome,.*rejected' "osi-tests/cases/$name.expected.csv" 2>/dev/null ||
+              echo "{\"case\":\"$name\",\"side\":\"base\",\"sha\":\"$base_sha\"}"
+          done | jq -sc .)
+          echo "Core $core_sha, before $base_sha ($base_name), Desktop $desktop_sha, runs $runs"
           if [ -z "$desktop_sha" ]; then echo "::error::Desktop branch $DESKTOP_REF was not found"; exit 1; fi
           if [ "$cases" = "[]" ]; then echo "::error::There are no .osi files in osi-tests/cases"; exit 1; fi
           echo "core_sha=$core_sha" >> "$GITHUB_OUTPUT"
           echo "desktop_sha=$desktop_sha" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "base_name=$base_name" >> "$GITHUB_OUTPUT"
           echo "cases=$cases" >> "$GITHUB_OUTPUT"
+          echo "runs=$runs" >> "$GITHUB_OUTPUT"
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$core_sha" --silent -f state=pending -f context="PDF test" \
             -f description="Running" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   generate:
     # Runs the PR's code, so it gets a read-only token and no secrets.
     needs: start
-    name: ${{ matrix.case }}
+    name: ${{ matrix.case }} (${{ matrix.side == 'pdf' && 'PR' || 'before' }})
     runs-on: windows-2022
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(needs.start.outputs.cases) }}
+        include: ${{ fromJSON(needs.start.outputs.runs) }}
     defaults:
       run:
         shell: pwsh
     env:
       CASE: ${{ matrix.case }}
-      CORE_SHA: ${{ needs.start.outputs.core_sha }}
+      CORE_SHA: ${{ matrix.sha }}
       DESKTOP_SHA: ${{ needs.start.outputs.desktop_sha }}
       PYTHONIOENCODING: utf-8
     steps:
@@ -75,7 +94,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Get the PR's Core and the current Desktop
+      - name: Get Core and the current Desktop
         run: |
           $sources = @(
             @{ Path = "$env:RUNNER_TEMP\core"; Repo = $env:GITHUB_REPOSITORY; Sha = $env:CORE_SHA },
@@ -120,22 +139,29 @@ jobs:
           & "$env:RUNNER_TEMP\mf\Scripts\conda.exe" run --no-capture-output --name osi python -W ignore osi-tests/desktop_run.py "osi-tests/cases/$env:CASE.osi" $results 2>&1 | Tee-Object "$results\app-log.txt"
           if ($LASTEXITCODE -ne 0) { throw 'The Desktop app stopped unexpectedly' }
 
-      - name: Compare the PDF with the expected values
+      - uses: actions/setup-python@v6
+        if: always()
+        with:
+          python-version: '3.12'
+
+      - name: Check the numbers, calculations, figures and PDF
         if: always()
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\results" | Out-Null
+          python -m pip install --quiet --disable-pip-version-check pymupdf==2.3 pillow==13.0.0 pyyaml==6.0.5
+          if ($LASTEXITCODE -ne 0) { throw 'The checking packages failed to install' }
           python osi-tests/pdf_values.py check "osi-tests/cases/$env:CASE.osi" "$env:RUNNER_TEMP\results"
 
       - name: Save everything as one zip
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pdf-${{ matrix.case }}
+          name: ${{ matrix.side }}-${{ matrix.case }}
           path: ${{ runner.temp }}\results
           retention-days: 90
 
       - name: Save the PDF on its own
-        if: always()
+        if: always() && matrix.side == 'pdf'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}\results\${{ matrix.case }}.pdf
@@ -144,7 +170,7 @@ jobs:
           retention-days: 90
 
       - name: Save the .tex on its own
-        if: always()
+        if: always() && matrix.side == 'pdf'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}\results\${{ matrix.case }}.tex
@@ -153,7 +179,7 @@ jobs:
           retention-days: 90
 
       - name: Save the values on its own
-        if: always()
+        if: always() && matrix.side == 'pdf'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}\results\${{ matrix.case }}-values.csv
@@ -161,8 +187,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
-  report:
+  ai:
+    # Reads finished reports with trusted code. The API key is never given to a job that runs PR code.
     needs: [start, generate]
+    if: always() && needs.start.result == 'success' && needs.start.outputs.ai == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pdf-*
+          path: results
+      - name: Ask Claude to review the reports
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          mkdir -p ai
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo '{"name":"AI review","error":"Skipped: the repository has no ANTHROPIC_API_KEY secret."}' > ai/ai-skipped.json
+            exit 0
+          fi
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet anthropic==2.25.0 pymupdf==2.3
+          "$RUNNER_TEMP/venv/bin/python" osi-tests/ai_review.py results ai
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ai-review
+          path: ai
+          if-no-files-found: ignore
+          retention-days: 90
+
+  report:
+    needs: [start, generate, ai]
     if: always() && needs.start.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -175,24 +235,48 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.issue.number }}
       CORE_SHA: ${{ needs.start.outputs.core_sha }}
+      BASE_SHA: ${{ needs.start.outputs.base_sha }}
+      BASE_NAME: ${{ needs.start.outputs.base_name }}
       CASES: ${{ needs.start.outputs.cases }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          pattern: pdf-*
+          pattern: "{pdf,base}-*"
           path: results
-          merge-multiple: false
-      - name: Post the result on the PR
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: ai-*
+          path: results
+      - name: Compare with the target branch
+        id: compare
         run: |
           mkdir -p results
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow==13.0.0
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           ARTIFACTS=$(gh api --paginate "$run/artifacts?per_page=100" --jq '.artifacts[] | {name, id}' | jq -s .)
           export ARTIFACTS
           state=success
-          python3 osi-tests/pdf_values.py report results comment.md || state=failure
+          "$RUNNER_TEMP/venv/bin/python" osi-tests/pdf_values.py report results comment.md || state=failure
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Save every changed value
+        id: changes
+        uses: actions/upload-artifact@v7
+        with:
+          name: changed-values
+          path: comparison
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Post the result on the PR
+        env:
+          STATE: ${{ steps.compare.outputs.state }}
+          CHANGES: ${{ steps.changes.outputs.artifact-url }}
+        run: |
+          sed -i "s|COMPARISON_LINK|${CHANGES:+[changed-values]($CHANGES)}|" comment.md
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md --silent
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$CORE_SHA" --silent -f state="$state" -f context="PDF test" \
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$CORE_SHA" --silent -f state="$STATE" -f context="PDF test" \
             -f description="See the PR comment" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
