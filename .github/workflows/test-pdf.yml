@@ -275,7 +275,7 @@ jobs:
           STATE: ${{ steps.compare.outputs.state }}
           CHANGES: ${{ steps.changes.outputs.artifact-url }}
         run: |
-          sed -i "s|COMPARISON_LINK|${CHANGES:+[changed-values]($CHANGES)}|" comment.md
+          sed -i "s|COMPARISON_LINK|${CHANGES:+[download]($CHANGES)}|" comment.md
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md --silent
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$CORE_SHA" --silent -f state="$STATE" -f context="PDF test" \

@@ -56,6 +56,9 @@ def clean(text):
             text = text[:found.start()] + body + text[end:]
     text = re.sub(r"\\(?:cellcolor|textcolor|color|rowcolor)(?:\[[^]]*\])?\{[^}]*\}", "", text)
     text = re.sub(r"\\(?:times)(?![a-zA-Z])", " x ", text)
+    text = re.sub(r"-?\\linebreak(?![a-zA-Z])(?:\{\})?", lambda m: "" if m[0][0] == "-" else " ", text)
+    text = re.sub(r"\^?\{?\\circ(?![a-zA-Z])\}?", "°", text)
+    text = re.sub(r"\\pm(?![a-zA-Z])", "±", text)
     text = re.sub(r"\\(?:leq?)(?![a-zA-Z])", "<=", text)
     text = re.sub(r"\\(?:geq?)(?![a-zA-Z])", ">=", text)
     text = re.sub(r"\\(?:allowbreak|centering|small|footnotesize|itshape|bfseries|hline|noindent|quad|qquad)(?![a-zA-Z])", " ", text)
@@ -314,27 +317,64 @@ def folded(title, lines):
     return ["", f"<details><summary>{title}</summary>", "", *lines, "", "</details>"]
 
 
-def grouped(problems):
-    """One line per kind of problem, with the first examples."""
+# What a failed check means, for readers who do not know the checks.
+MEANING = {
+    "UR = demand / capacity": "The utilisation ratio (UR) is not demand ÷ capacity of its own row",
+    "KL/r = KL / r": "The slenderness KL/r is not the printed KL ÷ the printed r",
+    "Slenderness uses this member's own section": "The slenderness was calculated with the section of another member",
+    "Outcome summary shows the highest UR of the member table": "The outcome summary shows a different UR than the member's own table",
+    "Check summary is not above the member table": "The check summary shows a higher UR than the member's own table",
+    "Check summary shows the highest girder UR": "The check summary does not show the highest girder UR",
+    "Steel weight matches its volume": "The steel weight does not fit its volume (steel is 7.85 t/m3)",
+    "Stiffener height is in metres": "The stiffener height is 1000 times too small, probably mm divided twice",
+    "Deck and footpath slab cover the full width": "Part of the deck or footpath slab is missing in the figure",
+    "Input is printed correctly": "An input in the PDF differs from the OSI file",
+    "Figure is sharp enough to print": "The figure is too blurred to print",
+    "Figure is not blank": "The figure is blank",
+    "Figure is present": "A figure caption has no figure",
+    "Text stays on the page": "Text runs off the page",
+    "No empty pages": "A page is empty",
+    "No broken values in tables": "A table shows a broken value",
+    "No unresolved references or LaTeX code": "The page shows ?? or LaTeX code",
+}
+
+
+def problem_table(problems, osi_count):
+    """One line per kind of problem: what is wrong, where, how often and an example. New ones first."""
     kinds = {}
     for p in problems:
-        kinds.setdefault((p["group"], p["check"]), []).append(p)
-    return [[cell(group), cell(check), str(len(found)),
-             "<br>".join(f"{cell(p['where'], 110)}: {cell(p['detail'], 160)}" for p in found[:3]) + ("<br>..." if len(found) > 3 else "")]
-            for (group, check), found in kinds.items()]
+        kinds.setdefault((p["origin"], p["check"]), []).append(p)
+    label = {"new": "❌ **Yes, new**", "old": "No, it was there before", "unknown": "⚠️ Not known"}
+    rows = []
+    for (origin, check), found in sorted(kinds.items(), key=lambda k: (["new", "unknown", "old"].index(k[0][0]), -len(k[1]))):
+        names = list(dict.fromkeys(p["osi"] for p in found))
+        rows.append([cell(MEANING.get(check, f"This check failed: {check}")), label[origin], str(len(found)),
+                     f"all {osi_count}" if len(names) == osi_count > 1 else cell(", ".join(names)),
+                     f"{cell(found[0]['where'], 110)}: {cell(found[0]['detail'], 160)}"])
+    return grid(["What is wrong", "Caused by this PR?", "Times", "OSIs", "Example"], rows)
+
+
+def score(good, total, new, old, unknown):
+    """One cell of the check table, in words."""
+    if not total:
+        return "-"
+    if good == total:
+        return f"✅ all {total} correct"
+    parts = [f"❌ **{new} new**"] * bool(new) + [f"⚠️ {unknown} wrong"] * bool(unknown) + [f"{old} already wrong"] * bool(old)
+    return " + ".join(parts or [f"{total - good} wrong"]) + f", of {total}"
 
 
 def ai_lines(folder):
     reviews = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.rglob("ai-*.json"))]
-    lines, models = [], set()
+    lines = []
     for a in reviews:
-        models |= {a["model"]} if a.get("model") else set()
-        lines += [f"**{cell(a['name'])}**: {cell(a.get('error') or a.get('summary'), 900)}", ""]
+        by = f" (read by {cell(a['model'])})" if a.get("model") else ""
+        lines += [f"**{cell(a['name'])}**{by}: {cell(a.get('error') or a.get('summary'), 900)}", ""]
         if a.get("points"):
             lines += grid(["Kind", "Where", "What to check", "Confidence"],
                           [[cell(p["kind"]), cell(p["where"], 120), cell(p["finding"], 500), cell(p["confidence"])] for p in a["points"][:15]]) + [""]
     if lines:
-        lines += ["Advice only, it can be wrong and never changes Pass or Fail." + (f" Model: {cell(', '.join(sorted(models)))}." if models else "")]
+        lines = ["These are suggestions from a free AI model. Some are wrong, so check each one against the PDF. They never change Pass or Fail.", "", *lines]
     return lines
 
 
@@ -351,7 +391,7 @@ def report(folder, comment):
                "seconds": {}, "design": "", "groups": {}, "numbers": {}, "read": 0}
     icons = {"pass": "✅ Pass", "fail": "❌ Fail", "review": "⚠️ Review"}
     minutes = lambda r, k: f"{r['seconds'][k] / 60:.1f}" if r and r["seconds"].get(k) else "-"
-    count, totals, all_known, all_fixed = dict.fromkeys(icons, 0), {}, [], []
+    count, totals, all_problems, all_fixed = dict.fromkeys(icons, 0), {}, [], []
     overview, matrix, details, moved, seconds, read = [], [], [], [], 0, 0
     compare_dir = comment.parent / "comparison"
     compare_dir.mkdir(exist_ok=True)
@@ -360,9 +400,12 @@ def report(folder, comment):
         base, base_place = found.get(f"base-{name}", (None, None))
         status, new, known = verdict(r, base)
         count[status] += 1
-        all_known += [{**p, "where": f"{name}: {p['where']}"} for p in known]
+        compared = r["outcome"] == r["wanted"] == "completed" and base and base["outcome"] == "completed"
+        fresh = "new" if compared else "unknown"
+        listed = [{**p, "osi": name, "origin": fresh} for p in new] + [{**p, "osi": name, "origin": "old"} for p in known]
+        all_problems += listed
         fixed = new_problems(r["problems"], base["problems"])[0] if base and base["read"] and r["read"] else []
-        all_fixed += [{**p, "where": f"{name}: {p['where']}"} for p in fixed]
+        all_fixed += [{**p, "osi": name, "origin": "old"} for p in fixed]
         seconds += sum(r["seconds"].values())
         read += r["read"]
         both = base and base["read"] and r["read"]
@@ -379,7 +422,7 @@ def report(folder, comment):
         design = cell(r["design"]) or ("Rejected, as expected" if r["outcome"] == r["wanted"] == "rejected" else cell(r["outcome"]))
         if base and base["design"] != r["design"]:
             design = f"{cell(base['design']) or cell(base['outcome'])} → {design}"
-        overview.append([cell(name), icons[status], design, str(len(diff)) if both else "-", str(len(new)), str(len(fixed)), str(len(known)),
+        overview.append([cell(name), icons[status], design, str(len(diff)) if both else "-", str(len(new)) if compared or not new else f"{len(new)}, not compared", str(len(fixed)), str(len(known)),
                          minutes(r, "design") + (f" ({minutes(base, 'design')})" if base else ""), minutes(r, "report"),
                          str(r["numbers"].get("pages", "-")), link])
         good = sum(c["ok"] for c in r["compared"])
@@ -387,7 +430,9 @@ def report(folder, comment):
                   **{g: r["groups"].get(g, (0, 0)) for g in GROUPS}}
         for g, (a, b) in scores.items():
             totals[g] = [x + y for x, y in zip(totals.get(g, (0, 0)), (a, b))]
-        matrix.append([cell(name), *("-" if not b else f"{'✅' if a == b else '⚠️'} {a}/{b}" for a, b in scores.values())])
+        amount = lambda g, origin: sum(p["group"] == g and p["origin"] == origin for p in listed)
+        matrix.append([cell(name), *(score(a, b, b - a if g == "Expected values" else amount(g, "new"), amount(g, "old"), amount(g, "unknown"))
+                                     for g, (a, b) in scores.items())])
 
         problems = []
         if r["outcome"] != r["wanted"]:
@@ -402,8 +447,6 @@ def report(folder, comment):
             problems += ["", f"**Expected values that do not match ({len(wrong)})**", "", *grid(
                 ["Table", "Row", "Column", "Expected", "PDF", "Note"],
                 [[cell(c[k]) for k in ("table", "row", "column", "expected", "got", "note")] for c in wrong[:25]])]
-        if new:
-            problems += ["", f"**Problems found ({len(new)})**", "", *grid(["Area", "Check", "Count", "Where"], grouped(new)[:20])]
         if problems:
             details += ["", f"#### {icons[status]}: {cell(name)}", *problems]
         if diff or pictures:
@@ -419,25 +462,37 @@ def report(folder, comment):
                                 [[*(cell(d[k], 80) for k in ("table", "row", "column", "before", "after")),
                                   f"{float(d['change_percent']):+.1f}%" if d["change_percent"] else "-"] for d in biggest]), ""]
     failed, review = count["fail"], count["review"]
-    done = sum(b for _, b in totals.values())
+    new_count, old_count = (sum(p["origin"] == o for p in all_problems) for o in ("new", "old"))
+    unknown = len(all_problems) - new_count - old_count
+    checks = sum(b for _, b in totals.values())
     text = [f"## {'❌' if failed else '⚠️' if review else '✅'} PDF test: {count['pass']} of {len(names)} OSI files passed", "",
-            f"**{len(names)}** OSIs run · **{failed}** failed · **{review}** to review · **{read:,}** values read · "
-            f"**{sum(a for a, _ in totals.values()):,} of {done:,}** checks passed · **{seconds / 60:.0f} min** of app time", "",
+            f"- **This PR:** {new_count or 'no'} new problem{'s' * (new_count != 1)}, {len(all_fixed) or 'none'} fixed."
+            + (f" {unknown} could not be compared with {base_name}." if unknown else ""),
+            f"- **Already wrong before this PR:** {old_count or 'nothing'}" + (" problems. They do not fail this PR, but the reports need fixing." if old_count else "."),
+            f"- **Tested:** {len(names)} OSIs, {read:,} values read, {checks:,} checks, {seconds / 60:.0f} min of app time.", "",
             f"Each OSI is opened, designed and saved as PDF in the Desktop app, once with this PR and once with {base_name}.", "",
-            *grid(["OSI", "Result", "Design in PDF", "Values changed", "New problems", "Fixed", "Still there", "Design min (before)",
-                   "PDF min", "Pages", "Files"], overview), "",
-            "### Checks", "", *grid(["OSI", *totals], [*matrix, ["**All**", *(f"{a}/{b}" if b else "-" for a, b in totals.values())]]), *details]
+            *grid(["OSI", "Result", "Design in PDF", "Values changed", "New problems", "Fixed", "Old problems", "Design min (before)",
+                   "PDF min", "Pages", "Files"], overview), *details]
+    with_pdf = sum(1 for n in names if found.get(f"pdf-{n}", (missing,))[0]["read"])
+    if all_problems:
+        text += ["", "### What is wrong in the reports", "", *problem_table(all_problems, with_pdf)]
+    text += ["", "### What was checked", "",
+             "**✅** all correct. **❌ new**: wrong because of this PR. **already wrong**: also wrong without this PR, so not caused by it."
+             + (" **⚠️**: wrong, but there is no earlier result to compare with." if unknown else ""), "",
+             *grid(["OSI", *totals], matrix)]
     if all_fixed:
-        text += folded(f"Problems this PR fixes ({len(all_fixed)})",
-                       grid(["Area", "Check", "Count", "Before this PR"], grouped(all_fixed)))
+        text += folded(f"Problems this PR fixes ({len(all_fixed)})", problem_table(all_fixed, 0))
     if moved:
-        text += folded(f"What this PR changes in the PDFs ({len(names)} OSIs, largest changes first)", [*moved, "Every change: COMPARISON_LINK"])
-    if all_known:
-        text += folded(f"Problems already there before this PR ({len(all_known)}, they do not fail it)",
-                       grid(["Area", "Check", "Count", "Examples"], grouped(all_known)))
+        text += folded(f"What this PR changes in the PDFs ({len(names)} OSIs, largest changes first)", [*moved])
+    if all_problems:
+        with open(compare_dir / "all-problems.csv", "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow(["osi", "caused_by_this_pr", "area", "check", "where", "detail"])
+            writer.writerows([p["osi"], {"new": "yes", "old": "no", "unknown": "not known"}[p["origin"]], p["group"], p["check"], p["where"], p["detail"]]
+                             for p in all_problems)
     if (ai := ai_lines(folder)):
         text += ["", "### AI review", "", *ai]
-    text += ["", f"Core `{env('CORE_SHA', '')[:8]}` against `{env('BASE_SHA', '')[:8]}` · Desktop {code(env('DESKTOP_REF', ''))} · [Full log]({run})"]
+    text += ["", "Every problem and every changed value as tables: COMPARISON_LINK" if all_problems or moved else "", "", f"Core `{env('CORE_SHA', '')[:8]}` against `{env('BASE_SHA', '')[:8]}` · Desktop {code(env('DESKTOP_REF', ''))} · [Full log]({run})"]
     text = "\n".join(text)
     if len(text) > 60000:
         text = text[:59000].rsplit("\n", 1)[0] + f"\n\n</details>\n\nThe rest is in the [full log]({run})."
