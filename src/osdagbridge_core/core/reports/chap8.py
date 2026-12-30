@@ -1,12 +1,15 @@
 from typing import List
 
-from osdagbridge_core.core.reports.report_utils import render_report_table
+from osdagbridge_core import __version__
+from osdagbridge_core.core.reports.chap3 import _analysis_notes
+from osdagbridge_core.core.reports.report_utils import _render_value, _tex, render_report_table
 from osdagbridge_core.core.utils.common import (
-    KEY_DESIGN_MODE
+    KEY_ANALYSIS_MESH, KEY_DECK_CONCRETE_GRADE_BASIC, KEY_DESIGN_MODE,
+    KEY_DO_GAMMA_M0, KEY_DO_GAMMA_M1, KEY_DO_GAMMA_MF, KEY_DO_GAMMA_S, KEY_DS_REINF_MATERIAL,
 )
 
 
-def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
+def ch8_design_log(log_entries: List[str], input_dict: dict, output_dict=None) -> str:
     """Render Chapter 8 using real log_entries, matching Osdag color convention."""
 
     lines_tex = []
@@ -36,10 +39,10 @@ def ch8_design_log(log_entries: List[str], input_dict: dict) -> str:
 
     mode = str(input_dict.get(KEY_DESIGN_MODE, 'Optimized')).strip().lower()
     is_custom = mode in {'custom', 'customized'}
-    return _ch8_assumptions(is_custom)
+    return _ch8_assumptions(is_custom, input_dict, output_dict or {})
 
 
-def _ch8_assumptions(is_custom: bool) -> str:
+def _ch8_assumptions(is_custom: bool, inputs, outputs) -> str:
     irc_table = render_report_table(
         "IRC Codes",
         [
@@ -69,7 +72,7 @@ def _ch8_assumptions(is_custom: bool) -> str:
 \label{ch:Design Standards}
 
 This section provides references to standards used to calibrate the OsdagBridge
-design modules, and notes the limitations of the current software version.
+design modules, and notes the limitations of OsdagBridge Core """ + _tex(__version__) + r""".
 
 \section{Design Standards}
 \label{sec:design_standards}
@@ -87,13 +90,9 @@ form the basis of all design calculations in this software.
 
 \textbf{Structural Analysis}
 
-\begin{itemize}
-    \item All girders are modelled as simply supported; continuous spans are not currently supported.
-    \item A 3D grillage model (OSPGrillage) is used for load distribution. Grillage members carry composite section properties after the construction stage.
-    \item The transverse member forces are computed using an approximate 2D frame analogy. For irregular or skewed geometries, a 3D FEM is recommended.
-    \item Fixed bearing stiffness is modelled as $k = 1{,}000{,}000 \,\text{kN/m}$ (virtually rigid); free/expansion bearing as $k = 100 \, \text{kN/m}$.
-    \item Construction stage sequence analysis is approximate. Detailed staged analysis should be performed for long-term deflection checks.
-\end{itemize}
+Solver: """ + _tex(outputs.get("analysis_solver", "Not recorded")) + r""".\\
+Analysis mesh: """ + _render_value(outputs, KEY_ANALYSIS_MESH) + r""".
+""" + _analysis_notes(outputs) + r"""
 
 \textbf{Composite Action}
 
@@ -111,19 +110,17 @@ form the basis of all design calculations in this software.
 \textbf{Material Properties (IRC 22:2015 Annex III)}
 
 \begin{itemize}
-\item Steel: $E_s = 200{,}000 \, \text{MPa}, \ G_s = 80{,}000 \, \text{MPa}, \ \nu = 0.30, \ \alpha = 11.7 \times 10^{-6}/^\circ\mathrm{C}$ (grade-independent).
-\item Minimum structural concrete grade: M25.
-\item Default reinforcement grade: Fe500.
+\item Concrete deck grade: """ + _render_value(inputs, KEY_DECK_CONCRETE_GRADE_BASIC) + r""".
+\item Reinforcement grade: """ + _render_value(inputs, KEY_DS_REINF_MATERIAL) + r""".
 \end{itemize}
 
 \textbf{Partial Safety Factors (IRC 22:2015 Cl.601.4)}
 
 \begin{itemize}
-\item $\gamma_{m0}$ (steel yield, ULS) = 1.10
-\item $\gamma_{m1}$ (steel ultimate, ULS) = 1.25
-\item Reinforcement (ULS) = 1.15
-\item Welds -- shop: 1.25; field: 1.50
-\item Fatigue ($\gamma_{mft}$) = 1.35
+\item $\gamma_{m0}$ (steel yield, ULS) = """ + _render_value(inputs, KEY_DO_GAMMA_M0) + r"""
+\item $\gamma_{m1}$ (steel ultimate, ULS) = """ + _render_value(inputs, KEY_DO_GAMMA_M1) + r"""
+\item Reinforcement (ULS) = """ + _render_value(inputs, KEY_DO_GAMMA_S) + r"""
+\item Fatigue ($\gamma_{mft}$) = """ + _render_value(inputs, KEY_DO_GAMMA_MF) + r"""
 \end{itemize}
 
 \textbf{Loading}
@@ -167,8 +164,6 @@ form the basis of all design calculations in this software.
 \item Skew angle $>$ 15 degrees requires independent manual analysis (IRC 24 Cl. 504.8).
 \item Construction stage sequence analysis is approximate; detailed staged analysis
   should be performed for long-term deflection checks.
-\item The grillage analysis assumes simply supported boundary conditions;
-  continuous spans are not currently supported.
 \end{itemize}
 """)
 

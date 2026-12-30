@@ -181,4 +181,5 @@ def run_analysis(bridge):
             f"Class SV governs the ULS moment of {', '.join(governed)}: the plotted load states and case bars show the IRC traffic only")
     for note in bridge.grillage_model.simplifications:
         bridge_logger.warning(f"OpenSees Analyzer: {note}")
+    bridge.output_dict["analysis_solver"] = "OpenSees Analyzer"
     bridge.output_dict["analysis_simplifications"] = bridge.grillage_model.simplifications

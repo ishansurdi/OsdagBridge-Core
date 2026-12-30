@@ -927,7 +927,7 @@ def generate_report(payload, request):
                 
 
 
-                doc_parts.append(ch8_design_log(payload.log_entries, payload.inputs))
+                doc_parts.append(ch8_design_log(payload.log_entries, payload.inputs, payload.output_dict))
 
                 doc_parts.append(references())
                 doc_parts.append(r"\end{document}")
