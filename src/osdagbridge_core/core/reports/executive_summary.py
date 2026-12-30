@@ -5,7 +5,6 @@
 from osdagbridge_core.core.reports.report_utils import _fig_or_placeholder, _render_value, _tex, get_girder_entries, render_report_table
 from osdagbridge_core.core.utils.common import (
     KEY_CARRIAGEWAY_WIDTH,
-    KEY_SD_SECTION_DESIGNATION,
     KEY_SPAN,
     KEY_STRUCTURE_TYPE,
     KEY_TS_DECK_THICKNESS,
@@ -116,11 +115,6 @@ def executive_summary(input_dict, output_dict, fig_paths) -> str:
     geom_fig = _fig_or_placeholder(fig_paths.get('final_geometry'),
                                     'Figure 3 -- 3D View of Bridge Superstructure')
 
-    # All girders share the same section, governing check, and UR.
-    # The section designation is produced by the designer pipeline, so it lives
-    # in output_dict (not input_dict).
-    sec = _render_value(output_dict, KEY_SD_SECTION_DESIGNATION)
-
     # Pull the stored result dicts once, then work off these locals.
     # No value is recomputed here; the pipeline already filled these in.
     design_results = output_dict.get("design_results", {}) or {}
@@ -197,6 +191,23 @@ def executive_summary(input_dict, output_dict, fig_paths) -> str:
     if not labels:
         labels = [("", "")]
     n_cols = len(labels)
+    girder_sections = [
+        (per_girder.get(f"G{i}") or {}).get("section") or {}
+        for i in range(1, n_cols + 1)
+    ]
+    designations = [_render_value(section, "designation") or "---" for section in girder_sections]
+    dimension_fields = (
+        ("Depth (mm)", "D_mm"),
+        ("Web thickness (mm)", "tw_mm"),
+        ("Top flange width (mm)", "bf_top_mm"),
+        ("Top flange thickness (mm)", "tf_top_mm"),
+        ("Bottom flange width (mm)", "bf_bot_mm"),
+        ("Bottom flange thickness (mm)", "tf_bot_mm"),
+    )
+    dimension_rows = [
+        [label] + [_render_value(section, key) or "---" for section in girder_sections]
+        for label, key in dimension_fields
+    ]
 
     # Column widths: row-label column fixed at 2.8cm; girder columns share remainder
     label_col_cm = 2.8
@@ -213,7 +224,7 @@ def executive_summary(input_dict, output_dict, fig_paths) -> str:
     member_id_row = 'Member ID & ' + mid_cells + r' \\' + '\n'
 
     # Section / Governing Check / UR rows
-    sec_cells = ' & '.join([sec] * n_cols)
+    sec_cells = ' & '.join(designations)
     sections = f"Section Designation & {sec_cells} \\\\"
     gov_cells = ' & '.join([gov] * n_cols)
     gov_checks = f"Governing Check & {gov_cells} \\\\"
@@ -249,7 +260,8 @@ def executive_summary(input_dict, output_dict, fig_paths) -> str:
     table1 = render_report_table(
         "Final Bridge Geometry (after optimization)",
         [["Member ID"] + [mid for _, mid in labels],
-         ["Section Designation"] + [sec] * n_cols,
+         ["Section Designation"] + designations,
+         *dimension_rows,
         [r"Govern-\linebreak{}ing\linebreak{}Check"] + [g for g, _ in g_gov],
          [r"Utiliza-\linebreak{}tion Ratio"] + [u for _, u in g_gov]],
         headers=[""] + [lbl for lbl, _ in labels],
