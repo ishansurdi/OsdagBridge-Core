@@ -2,7 +2,7 @@ name: PDF test
 
 # Comment /test-pdf on a pull request to run every OSI in osi-tests/cases, with the PR and
 # with the branch it targets, and get the comparison as a PR comment.
-# "/test-pdf ai" adds a review by Claude, if the ANTHROPIC_API_KEY secret is set.
+# "/test-pdf ai" adds a review by Gemini (free tier), if the GEMINI_API_KEY secret is set.
 on:
   issue_comment:
     types: [created]
@@ -192,7 +192,7 @@ jobs:
     needs: [start, generate]
     if: always() && needs.start.result == 'success' && needs.start.outputs.ai == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -201,17 +201,17 @@ jobs:
         with:
           pattern: pdf-*
           path: results
-      - name: Ask Claude to review the reports
+      - name: Ask Gemini to review the reports
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           mkdir -p ai
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo '{"name":"AI review","error":"Skipped: the repository has no ANTHROPIC_API_KEY secret."}' > ai/ai-skipped.json
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo '{"name":"AI review","error":"Skipped: the repository has no GEMINI_API_KEY secret."}' > ai/ai-skipped.json
             exit 0
           fi
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet anthropic==2.25.0 pymupdf==2.3
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pymupdf==2.3
           "$RUNNER_TEMP/venv/bin/python" osi-tests/ai_review.py results ai
       - uses: actions/upload-artifact@v7
         if: always()

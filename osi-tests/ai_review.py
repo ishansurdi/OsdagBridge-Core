@@ -1,20 +1,24 @@
-"""Optional second opinion: ask Claude to read each report. Advice only, never Pass or Fail.
+"""Optional second opinion: ask Gemini (free tier) to read each report. Advice only, never Pass or Fail.
 
 python ai_review.py <folder with all results> <output folder>
-Needs ANTHROPIC_API_KEY. Runs only for the comment "/test-pdf ai".
+Needs GEMINI_API_KEY. Runs only for the comment "/test-pdf ai".
 """
 import base64
 import json
+import os
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
-import anthropic
 import pymupdf
 
 from pdf_values import read_csv
 
-MODEL = "claude-opus-5-6"
-DOLLARS_PER_MILLION = {"input": 4.0, "output": 20.0}
+API = os.environ.get("GEMINI_API_URL", "https://generativelanguage.googleapis.com") + "/v1beta/models/{}:generateContent"
+MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")  # both have a free tier; the second is used when the first is over its limit
+WAITS = (20, 65)  # seconds before each retry; the free tier counts requests and tokens per minute
 MAX_FIGURE_PAGES = 14
 SKIPPED_TABLES = ("Summary of Maximum Demands", "Vertical Support Reactions")  # thousands of rows, checked by code
 
@@ -63,46 +67,76 @@ def figure_pages(path):
         pages = [p for p in pdf if any(i["width"] >= 180 for i in p.get_image_info())]
         for page in pages[:MAX_FIGURE_PAGES]:
             picture = page.get_pixmap(dpi=90).tobytes("png")
-            yield {"type": "text", "text": f"PDF page {page.number + 1}:"}
-            yield {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                               "data": base64.standard_b64encode(picture).decode()}}
+            yield {"text": f"PDF page {page.number + 1}:"}
+            yield {"inlineData": {"mimeType": "image/png", "data": base64.standard_b64encode(picture).decode()}}
 
 
-def review(client, folder, name):
+class NoReview(Exception):
+    """The reason is shown in the PR comment."""
+
+
+def ask(model, body):
+    request = urllib.request.Request(API.format(model), json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+    with urllib.request.urlopen(request, timeout=300) as reply:
+        return json.load(reply)
+
+
+def ask_with_retries(body):
+    for model in MODELS:
+        for wait in (*WAITS, None):
+            try:
+                return model, ask(model, body)
+            except urllib.error.HTTPError as error:
+                code = error.code
+                print(f"{model}: error {code}: {error.read(600).decode(errors='replace')}")
+                if code not in (429, 500, 503, 504):
+                    raise NoReview(f"Google answered with error {code}. The reason is in the log of the AI job; "
+                                   "check the GEMINI_API_KEY secret first.") from error
+            except OSError as error:  # no connection or no answer in time
+                code = type(error).__name__
+                print(f"{model}: {code}")
+            if wait:
+                time.sleep(wait)
+    raise NoReview("The free Gemini models are busy or over their limit. Try again later." if code in (429, 503)
+                   else f"Gemini did not answer ({code}). Try again later.")
+
+
+def review(folder, name):
     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     known = [{k: p[k] for k in ("check", "where", "detail")} for p in result["problems"]]
-    content = [*figure_pages(folder / f"{name}.pdf"),
-               {"type": "text", "text": f"<report_tables>{tables_as_text(read_csv(folder / f'{name}-values.csv'))}\n</report_tables>\n"
-                                        f"<already_found>{json.dumps(known)}</already_found>\nReview this report."}]
-    with client.beta.messages.stream(
-            model=MODEL, max_tokens=32000, system=SYSTEM, messages=[{"role": "user", "content": content}],
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default") as stream:
-        answer = stream.get_final_message()
-    cost = (answer.usage.input_tokens * DOLLARS_PER_MILLION["input"] + answer.usage.output_tokens * DOLLARS_PER_MILLION["output"]) / 1e6
-    if answer.stop_reason != "end_turn":
-        return {"error": f"No review: the model stopped with {answer.stop_reason}.", "cost_usd": cost}
-    return {**json.loads(next(b.text for b in answer.content if b.type == "text")), "cost_usd": cost}
+    parts = [*figure_pages(folder / f"{name}.pdf"),
+             {"text": f"<report_tables>{tables_as_text(read_csv(folder / f'{name}-values.csv'))}\n</report_tables>\n"
+                      f"<already_found>{json.dumps(known)}</already_found>\nReview this report."}]
+    model, reply = ask_with_retries({
+        "systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"maxOutputTokens": 32000, "thinkingConfig": {"thinkingLevel": "HIGH"},
+                             "responseMimeType": "application/json", "responseJsonSchema": SCHEMA}})
+    answer = (reply.get("candidates") or [{}])[0]
+    if answer.get("finishReason") != "STOP":
+        raise NoReview(f"{model} stopped early ({answer.get('finishReason', 'no answer')}).")
+    text = "".join(p.get("text", "") for p in answer["content"]["parts"] if not p.get("thought"))
+    review = json.loads(text)
+    return {"model": model, "tokens": reply.get("usageMetadata", {}).get("totalTokenCount", 0),
+            "summary": str(review["summary"]),
+            "points": [{k: str(p[k]) for k in ("kind", "where", "finding", "confidence")} for p in review["points"]]}
 
 
 def main():
     results, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
-    client = anthropic.Anthropic()
     for folder in sorted(results.glob("pdf-*")):
         name = folder.name[4:]
         if not (folder / f"{name}.pdf").exists() or not (folder / "result.json").exists():
             continue
         try:
-            answer = review(client, folder, name)
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-            answer = {"error": "The API key was refused. Check the ANTHROPIC_API_KEY secret."}
-        except anthropic.APIStatusError as error:
-            answer = {"error": f"The AI service answered with error {error.status_code}."}
-        except (anthropic.APIConnectionError, ValueError) as error:
-            answer = {"error": f"No review: {type(error).__name__}."}
+            answer = review(folder, name)
+        except NoReview as error:
+            answer = {"error": str(error)}
+        except (ValueError, KeyError, TypeError) as error:
+            answer = {"error": f"The answer could not be read ({type(error).__name__})."}
         (out / f"ai-{name}.json").write_text(json.dumps({"name": name, **answer}, indent=2), encoding="utf-8")
-        print(name, answer.get("error") or f"{len(answer['points'])} points, ${answer['cost_usd']:.2f}")
+        print(name, answer.get("error") or f"{answer['model']}: {len(answer['points'])} points, {answer['tokens']} tokens")
 
 
 if __name__ == "__main__":

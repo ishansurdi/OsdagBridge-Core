@@ -326,15 +326,15 @@ def grouped(problems):
 
 def ai_lines(folder):
     reviews = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.rglob("ai-*.json"))]
-    lines, cost = [], 0.0
+    lines, models = [], set()
     for a in reviews:
-        cost += a.get("cost_usd", 0)
+        models |= {a["model"]} if a.get("model") else set()
         lines += [f"**{cell(a['name'])}**: {cell(a.get('error') or a.get('summary'), 900)}", ""]
         if a.get("points"):
             lines += grid(["Kind", "Where", "What to check", "Confidence"],
                           [[cell(p["kind"]), cell(p["where"], 120), cell(p["finding"], 500), cell(p["confidence"])] for p in a["points"][:15]]) + [""]
     if lines:
-        lines += [f"Advice only: it never changes Pass or Fail. Cost of this review: about ${cost:.2f}."]
+        lines += ["Advice only, it can be wrong and never changes Pass or Fail." + (f" Model: {cell(', '.join(sorted(models)))}." if models else "")]
     return lines
 
 

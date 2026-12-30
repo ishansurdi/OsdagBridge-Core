@@ -5,7 +5,7 @@ Comment on a pull request:
 | Comment | What happens |
 |---|---|
 | `/test-pdf` | Every OSI in `cases/` is designed and saved as PDF in the Desktop app, once with the PR and once with the commit it started from. The result is posted on the PR. |
-| `/test-pdf ai` | The same, plus a review of each report by Claude. Needs the repository secret `ANTHROPIC_API_KEY`; each review is billed to that key. |
+| `/test-pdf ai` | The same, plus a review of each report by Gemini. Needs the repository secret `GEMINI_API_KEY` (free from Google AI Studio). On the free tier Google may use the reports to improve its products. |
 
 Only the repository owner, members and collaborators can start a run.
 
